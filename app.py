@@ -96,7 +96,9 @@ def state_payload():
     with LOCK:
         accs = [a.public() for a in STORE.accounts]
         # 登录摘要和 salt 只留在服务端，绝不下发到浏览器。
-        settings = {k: v for k, v in STORE.settings.items() if not k.startswith("panel_")}
+        # last_fired_key 是调度器内部记录，前端不需要。
+        settings = {k: v for k, v in STORE.settings.items()
+                    if not k.startswith("panel_") and not k.startswith("last_fired")}
         panel = {"username": STORE.settings.get("panel_username", ADMIN_USERNAME)}
     settings.setdefault("auto_enabled", False)
     settings.setdefault("checkin_times", "08:30")
@@ -206,24 +208,65 @@ def bulk_delete(ids):
 
 
 # ---------------------------------------------------------------- 定时调度
+CATCHUP_WINDOW_MIN = 360   # 错过计划时刻后，仍可补跑的时间窗（分钟）
+
+
+def _parse_times(raw):
+    """把 "08:30, 20:00" 解析成 [(540, "08:30"), (1200, "20:00")]，非法项忽略。"""
+    out = []
+    for part in str(raw or "").split(","):
+        part = part.strip()
+        m = re.match(r"^(\d{1,2}):(\d{2})$", part)
+        if not m:
+            continue
+        h, mi = int(m.group(1)), int(m.group(2))
+        if h <= 23 and mi <= 59:
+            out.append((h * 60 + mi, "%02d:%02d" % (h, mi)))
+    return sorted(set(out))
+
+
+def _signed_today():
+    today = datetime.now(CST).strftime("%Y-%m-%d")
+    with LOCK:
+        return any(a.last_checkin_day == today for a in STORE.accounts)
+
+
+def _due_plan(settings, now=None):
+    """返回此刻应当触发的计划标签，不需要触发时返回 None。
+
+    用「到达计划点 + 补跑时间窗」而不是精确匹配当前分钟：容器重启、
+    调度线程卡顿、系统休眠都不会让当天的自动签到永久丢失。
+    """
+    now = now or datetime.now(CST)
+    if not settings.get("auto_enabled"):
+        return None
+    today = now.strftime("%Y-%m-%d")
+    now_min = now.hour * 60 + now.minute
+    fired = str(settings.get("last_fired_key") or "")
+    for target_min, label in _parse_times(settings.get("checkin_times")):
+        if fired == today + " " + label:
+            continue
+        if target_min <= now_min <= target_min + CATCHUP_WINDOW_MIN:
+            return label
+    return None
+
+
 def _scheduler():
-    last_fired = set()
     while not SCHED_STOP.is_set():
         try:
             s = STORE.settings
-            if s.get("auto_enabled"):
-                now = datetime.now(CST)
-                today = now.strftime("%Y-%m-%d")
-                times = [t.strip() for t in (s.get("checkin_times") or "08:30").split(",") if t.strip()]
-                for t in times:
-                    key = today + " " + t
-                    hhmm = now.strftime("%H:%M")
-                    if hhmm == t and key not in last_fired:
-                        last_fired.add(key)
-                        log("到达计划时间 %s，自动签到" % t)
-                        checkin_all()
-                # 只保留今天的触发记录
-                last_fired = {k for k in last_fired if k.startswith(today)}
+            label = _due_plan(s)
+            if label:
+                today = datetime.now(CST).strftime("%Y-%m-%d")
+                # 先落盘触发标记，避免多轮循环或重启后重复跑同一计划
+                with LOCK:
+                    s["last_fired_key"] = today + " " + label
+                    STORE.save()
+                if _signed_today():
+                    log("计划时间 %s 已到，今日已有签到记录，跳过" % label)
+                else:
+                    log("到达计划时间 %s，自动签到" % label)
+                    checkin_all()
         except Exception as e:
             log("调度异常：%s" % e, "err")
         SCHED_STOP.wait(20)
