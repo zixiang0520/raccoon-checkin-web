@@ -21,6 +21,7 @@ import re
 import secrets
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -113,20 +114,22 @@ def do_checkin(acc_id):
     return res
 
 
-def checkin_all():
+def checkin_all(ids=None):
+    wanted = set(ids) if ids else None
     with LOCK:
-        ids = [a.id for a in STORE.accounts]
-    log("触发全部签到，共 %d 个账号" % len(ids))
-    for i in ids:
+        targets = [a.id for a in STORE.accounts if wanted is None or a.id in wanted]
+    log("触发签到，共 %d 个账号" % len(targets))
+    for i in targets:
         try:
             do_checkin(i)
         except Exception as e:
             log("签到异常：%s" % e, "err")
 
 
-def refresh_balance():
+def refresh_balance(ids=None):
+    wanted = set(ids) if ids else None
     with LOCK:
-        accs = list(STORE.accounts)
+        accs = [a for a in STORE.accounts if wanted is None or a.id in wanted]
     for a in accs:
         try:
             core.ensure_token(a)
@@ -135,7 +138,71 @@ def refresh_balance():
             log("%s 余额刷新失败：%s" % (a.name, e), "err")
     with LOCK:
         STORE.save()
-    log("余额刷新完成")
+    log("余额刷新完成（%d 个账号）" % len(accs))
+
+
+# ---------------------------------------------------------------- 批量操作
+MAX_BULK = 200
+
+
+def _bulk_targets(ids):
+    wanted = set(ids)
+    with LOCK:
+        return [a for a in STORE.accounts if a.id in wanted]
+
+
+def bulk_onboarding(ids):
+    """批量领取首登奖：每号 desktop / mobile 各结算一次，返回逐号明细。"""
+    accs = _bulk_targets(ids)
+    if not accs:
+        return {"ok": False, "total": 0, "succeeded": 0, "points": 0,
+                "results": [], "error": "选中账号不存在"}
+
+    def one(acc):
+        try:
+            if not core.ensure_token(acc):
+                return {"id": acc.id, "name": acc.name, "ok": False, "points": 0,
+                        "message": "登录态已过期，自动续期失败"}
+            rs = core.claim_onboarding(acc)
+            return {"id": acc.id, "name": acc.name,
+                    "ok": all(r["ok"] for r in rs),
+                    "points": sum(r["points"] for r in rs),
+                    "message": "；".join(r["title"] + "：" + r["message"] for r in rs)}
+        except Exception as e:
+            return {"id": acc.id, "name": acc.name, "ok": False, "points": 0,
+                    "message": str(e)}
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        results = list(ex.map(one, accs))
+    with LOCK:
+        STORE.save()
+    succeeded = sum(1 for r in results if r["ok"])
+    points = sum(r["points"] for r in results)
+    log("批量首登：%d/%d 成功，本次共 +%d 积分" % (succeeded, len(results), points),
+        "ok" if succeeded == len(results) else "err")
+    return {"ok": succeeded == len(results), "total": len(results),
+            "succeeded": succeeded, "points": points, "results": results}
+
+
+def bulk_export(ids):
+    wanted = set(ids)
+    with LOCK:
+        return [{"name": a.name, "access_token": a.token,
+                 "refresh_token": a.refresh_token,
+                 "office_identity": a.office_identity}
+                for a in STORE.accounts if a.id in wanted]
+
+
+def bulk_delete(ids):
+    wanted = set(ids)
+    with LOCK:
+        before = len(STORE.accounts)
+        STORE.accounts = [a for a in STORE.accounts if a.id not in wanted]
+        removed = before - len(STORE.accounts)
+        STORE.save()
+    if removed:
+        log("批量删除 %d 个账号" % removed)
+    return removed
 
 
 # ---------------------------------------------------------------- 定时调度
@@ -500,6 +567,39 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/refresh_balance":
             threading.Thread(target=refresh_balance, daemon=True).start()
             self._send(200, {"ok": True})
+        elif path == "/api/bulk":
+            action = str(body.get("action") or "")
+            raw_ids = body.get("ids")
+            if not isinstance(raw_ids, list):
+                self._send(400, {"error": "ids 必须是数组"})
+                return
+            sel = [str(x).strip() for x in raw_ids if str(x).strip()][:MAX_BULK]
+            if not sel:
+                self._send(400, {"error": "请先勾选账号"})
+                return
+            if action == "checkin":
+                threading.Thread(target=checkin_all, args=(sel,), daemon=True).start()
+                self._send(200, {"ok": True, "action": action, "accepted": len(sel)})
+            elif action == "balance":
+                threading.Thread(target=refresh_balance, args=(sel,), daemon=True).start()
+                self._send(200, {"ok": True, "action": action, "accepted": len(sel)})
+            elif action == "onboarding":
+                self._send(200, dict(bulk_onboarding(sel), action=action))
+            elif action == "export":
+                accounts = bulk_export(sel)
+                if not accounts:
+                    self._send(404, {"error": "选中账号不存在"})
+                    return
+                self._send(200, {"ok": True, "action": action,
+                                 "accounts": accounts, "total": len(accounts)})
+            elif action == "delete":
+                if not body.get("confirm"):
+                    self._send(400, {"error": "删除操作需要二次确认"})
+                    return
+                removed = bulk_delete(sel)
+                self._send(200, {"ok": True, "action": action, "removed": removed})
+            else:
+                self._send(400, {"error": "未知的批量操作：%s" % (action or "(空)")})
         elif path == "/api/settings":
             with LOCK:
                 STORE.settings["auto_enabled"] = bool(body.get("auto_enabled"))

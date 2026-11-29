@@ -34,7 +34,20 @@
   .btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
   .grid{display:block;margin-bottom:24px;background:var(--panel);
     border:1px solid var(--line);border-radius:14px;overflow-x:auto}
-  .account-table{width:100%;border-collapse:collapse;min-width:850px;
+  .bulkbar{display:none;align-items:center;gap:8px;flex-wrap:wrap;
+    background:rgba(88,166,255,.07);border:1px solid rgba(88,166,255,.35);
+    border-radius:12px;padding:10px 14px;margin-bottom:12px}
+  .bulkbar.show{display:flex}
+  .bulkbar .count{font-size:13px;color:var(--accent2);font-weight:600;
+    white-space:nowrap;margin-right:2px}
+  .bulkbar .btn{padding:6px 12px;font-size:12px}
+  .bulkbar .spacer{flex:1;min-width:0}
+  .row-sel{width:16px;height:16px;cursor:pointer;accent-color:var(--accent);
+    vertical-align:middle;display:block;margin:0 auto}
+  .account-table th.sel-cell,.account-table td.sel-cell{text-align:center;
+    padding-left:14px;padding-right:2px}
+  .account-table tr.picked{background:rgba(88,166,255,.075)}
+  .account-table{width:100%;border-collapse:collapse;min-width:900px;
     table-layout:fixed}
   .account-table th{padding:11px 12px;text-align:left;color:var(--muted);
     font-size:12px;font-weight:500;background:var(--panel2);
@@ -163,6 +176,17 @@
   </header>
 
   <div class="stats" id="stats"></div>
+
+  <div class="bulkbar" id="bulkBar">
+    <span class="count" id="bulkCount">已选 0 个</span>
+    <button class="btn" onclick="bulkAction('balance')">💰 刷新余额</button>
+    <button class="btn blue" onclick="bulkAction('checkin')">🎯 批量签到</button>
+    <button class="btn" onclick="bulkAction('onboarding')">🎁 领取首登</button>
+    <button class="btn" onclick="bulkAction('export')">📤 批量导出</button>
+    <button class="btn danger" onclick="bulkAction('delete')">🗑 批量删除</button>
+    <span class="spacer"></span>
+    <button class="btn" onclick="clearSelection()">取消选择</button>
+  </div>
 
   <div class="grid" id="grid"></div>
 
@@ -374,15 +398,20 @@ function tokenLife(a){
 
 function renderGrid(accs){
   const g = document.getElementById("grid");
-  if(!accs.length){ g.innerHTML = '<div class="empty">还没有账号，点右上角「➕ 添加账号」开始。</div>'; return; }
+  if(!accs.length){ g.innerHTML = '<div class="empty">还没有账号，点右上角「➕ 添加账号」开始。</div>'; syncBulkBar(); return; }
+  // 账号被删后清掉残留的勾选
+  const alive = new Set(accs.map(a=>a.id));
+  SELECTED = new Set([...SELECTED].filter(id=>alive.has(id)));
   const today = new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
   const rows = accs.map(a=>{
     const okToday = a.last_checkin_day===today;
+    const picked = SELECTED.has(a.id);
     const badge = okToday ? '<span class="badge b-ok">今日已签 ✓</span>'
       : (a.last_result||"").includes("失败") ? '<span class="badge b-fail">待处理</span>'
       : '<span class="badge b-idle">未签到</span>';
     const bal = a.balance>=0 ? a.balance : "—";
-    return `<tr>
+    return `<tr class="${picked?"picked":""}">
+      <td class="sel-cell"><input type="checkbox" class="row-sel" data-id="${a.id}" onchange="toggleSelect(this)" ${picked?"checked":""} aria-label="选择账号"></td>
       <td title="${esc(a.uid||"")}"><div class="phone">${esc(displayPhone(a.name))}</div><div class="last-result">${esc(a.uid||"—")}</div></td>
       <td><span class="points">${bal}</span> <small>积分</small></td>
       <td>${tokenLife(a)}</td>
@@ -398,9 +427,107 @@ function renderGrid(accs){
     </tr>`;
   }).join("");
   g.innerHTML = `<table class="account-table"><colgroup>
-    <col style="width:19%"><col style="width:10%"><col style="width:15%">
-    <col style="width:7%"><col style="width:16%"><col style="width:11%"><col style="width:22%">
-    </colgroup><thead><tr><th>账号 / UID <button class="eye-btn" id="maskBtn" onclick="togglePhoneMask()" title="显示或隐藏完整手机号">${PHONE_MASKED?"👁️":"👁"}</button></th><th>积分</th><th>Token</th><th>身份</th><th>上次签到</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>`;
+    <col style="width:38px"><col style="width:18%"><col style="width:10%"><col style="width:14%">
+    <col style="width:6%"><col style="width:14%"><col style="width:11%"><col style="width:21%">
+    </colgroup><thead><tr><th class="sel-cell"><input type="checkbox" class="row-sel" id="selAll" onchange="toggleSelectAll(this.checked)" title="全选 / 取消全选"></th><th>账号 / UID <button class="eye-btn" id="maskBtn" onclick="togglePhoneMask()" title="显示或隐藏完整手机号">${PHONE_MASKED?"👁️":"👁"}</button></th><th>积分</th><th>Token</th><th>身份</th><th>上次签到</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>`;
+  syncBulkBar();
+}
+
+// ---------------------------------------------------------------- 批量选择
+let SELECTED = new Set();
+
+function toggleSelect(el){
+  if(el.checked) SELECTED.add(el.dataset.id); else SELECTED.delete(el.dataset.id);
+  const tr = el.closest("tr");
+  if(tr) tr.classList.toggle("picked", el.checked);
+  syncBulkBar();
+}
+
+function toggleSelectAll(checked){
+  const ids = (STATE && STATE.accounts) ? STATE.accounts.map(a=>a.id) : [];
+  SELECTED = checked ? new Set(ids) : new Set();
+  if(STATE) renderGrid(STATE.accounts);
+}
+
+function clearSelection(){
+  SELECTED = new Set();
+  if(STATE) renderGrid(STATE.accounts); else syncBulkBar();
+}
+
+function syncBulkBar(){
+  const total = (STATE && STATE.accounts) ? STATE.accounts.length : 0;
+  const n = SELECTED.size;
+  const bar = document.getElementById("bulkBar");
+  if(bar) bar.classList.toggle("show", n>0);
+  const cnt = document.getElementById("bulkCount");
+  if(cnt) cnt.textContent = `已选 ${n} / ${total} 个账号`;
+  const all = document.getElementById("selAll");
+  if(all){
+    all.checked = n>0 && n>=total;
+    all.indeterminate = n>0 && n<total;
+  }
+}
+
+function pollRefresh(times=8, gap=3000){
+  let n = 0;
+  const iv = setInterval(()=>{
+    refreshAll();
+    if(++n>=times) clearInterval(iv);
+  }, gap);
+}
+
+function downloadJson(data, filename){
+  const content = JSON.stringify(data, null, 2);
+  const blob = new Blob([content], {type:"application/json;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+const BULK_LABEL = {
+  balance: "刷新余额", checkin: "签到", onboarding: "领取首登",
+  export: "导出", delete: "删除"
+};
+
+async function bulkAction(action){
+  const ids = [...SELECTED];
+  if(!ids.length){ toast("请先勾选账号","err"); return; }
+  const label = BULK_LABEL[action] || action;
+  if(action === "delete" && !confirm(`确定删除选中的 ${ids.length} 个账号？凭据将从本机移除，不可恢复。`)) return;
+  if(action === "onboarding") toast(`正在为 ${ids.length} 个账号领取首登奖励…`);
+
+  try{
+    const body = {action, ids};
+    if(action === "delete") body.confirm = true;
+    const d = await api("/api/bulk",{method:"POST",body:JSON.stringify(body)});
+
+    if(action === "export"){
+      const day = new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
+      downloadJson(d.accounts, `raccoon-selected-${d.total}-${day}.json`);
+      toast(`已导出 ${d.total} 个账号`,"ok");
+    }else if(action === "delete"){
+      toast(`已删除 ${d.removed} 个账号`,"ok");
+      SELECTED = new Set();
+      refreshAll();
+    }else if(action === "onboarding"){
+      const failed = d.results.filter(r=>!r.ok);
+      toast(`首登完成：${d.succeeded}/${d.total} 成功，本次 +${d.points} 积分`, d.ok?"ok":"err");
+      if(failed.length){
+        console.warn("首登失败明细", failed);
+      }
+      refreshAll(); loadLogs();
+    }else{
+      toast(`已触发 ${d.accepted} 个账号的${label}，后台执行中…`);
+      pollRefresh();
+    }
+  }catch(e){
+    toast(`${label}失败: ` + e.message,"err");
+  }
 }
 
 async function checkOne(id, btn){
@@ -434,19 +561,10 @@ async function exportAccounts(btn, id=""){
   btn.disabled = true;
   try{
     const d = await api("/api/accounts/export"+(id?`?id=${encodeURIComponent(id)}`:""));
-    const content = JSON.stringify(id ? d.accounts[0] : d.accounts, null, 2);
-    const blob = new Blob([content], {type:"application/json;charset=utf-8"});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
     const day = new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
     const account = id && STATE ? STATE.accounts.find(x=>x.id===id) : null;
     const label = account ? account.name.replace(/[^0-9A-Za-z_\-\u4e00-\u9fff]/g,"_") : "accounts";
-    a.href = url;
-    a.download = `raccoon-${label}-${day}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    downloadJson(id ? d.accounts[0] : d.accounts, `raccoon-${label}-${day}.json`);
     toast(`已导出 ${d.total} 个账号`,"ok");
   }catch(e){ toast("导出失败: "+e.message,"err"); }
   finally{ btn.disabled=false; }
