@@ -1,0 +1,19 @@
+services:
+  raccoon:
+    image: raccoon-checkin-web:local
+    build: .
+    container_name: raccoon-checkin
+    restart: unless-stopped
+    ports:
+      - "${RACCOON_PORT:-8788}:8788"
+    environment:
+      TZ: Asia/Shanghai
+      # 仅首次初始化；后续在 Web 面板修改，凭据保存到 data/store.json
+      RACCOON_ADMIN_USERNAME: ${RACCOON_ADMIN_USERNAME:-admin}
+      RACCOON_ADMIN_PASSWORD: ${RACCOON_ADMIN_PASSWORD:-}
+      RACCOON_ADMIN_TOKEN: ${RACCOON_ADMIN_TOKEN:-}
+      # 可选: 启动期一次性从环境变量导入账号(备注|token|refresh_token[|office_identity])
+      RACCOON_TOKENS: ${RACCOON_TOKENS:-}
+      RACCOON_DATA_DIR: /app/data
+    volumes:
+      - ./data:/app/data

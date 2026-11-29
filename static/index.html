@@ -1,0 +1,578 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🦝 小浣熊签到器</title>
+<style>
+  :root{
+    --bg:#0d1117; --panel:#161b22; --panel2:#1c2230; --line:#2b3444;
+    --txt:#e6edf3; --muted:#8b949e; --accent:#f0883e; --accent2:#58a6ff;
+    --ok:#3fb950; --warn:#d29922; --err:#f85149; --chip:#21262d;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:radial-gradient(1200px 600px at 80% -10%,#1a2233 0%,var(--bg) 55%);
+    color:var(--txt);font-family:-apple-system,"Segoe UI",Roboto,"PingFang SC",
+    "Microsoft YaHei",sans-serif;min-height:100vh;padding:24px;line-height:1.5;
+  }
+  .wrap{max-width:1080px;margin:0 auto}
+  header{display:flex;align-items:center;justify-content:space-between;
+    flex-wrap:wrap;gap:16px;margin-bottom:20px}
+  h1{font-size:22px;font-weight:700;letter-spacing:.5px}
+  h1 .sub{font-size:13px;color:var(--muted);font-weight:400;margin-left:10px}
+  .toolbar{display:flex;gap:10px;flex-wrap:wrap}
+  .btn{background:var(--panel2);border:1px solid var(--line);color:var(--txt);
+    padding:9px 16px;border-radius:9px;cursor:pointer;font-size:14px;
+    transition:.15s;display:inline-flex;align-items:center;gap:6px}
+  .btn:hover{border-color:var(--accent);transform:translateY(-1px)}
+  .btn.primary{background:linear-gradient(135deg,var(--accent),#e0632e);
+    border:none;color:#fff;font-weight:600}
+  .btn.blue{background:linear-gradient(135deg,var(--accent2),#2f7fd6);
+    border:none;color:#fff;font-weight:600}
+  .btn.danger:hover{border-color:var(--err);color:var(--err)}
+  .btn:disabled{opacity:.5;cursor:not-allowed;transform:none}
+  .grid{display:block;margin-bottom:24px;background:var(--panel);
+    border:1px solid var(--line);border-radius:14px;overflow-x:auto}
+  .account-table{width:100%;border-collapse:collapse;min-width:850px;
+    table-layout:fixed}
+  .account-table th{padding:11px 12px;text-align:left;color:var(--muted);
+    font-size:12px;font-weight:500;background:var(--panel2);
+    border-bottom:1px solid var(--line);white-space:nowrap}
+  .account-table td{padding:11px 12px;border-bottom:1px solid var(--line);
+    font-size:13px;vertical-align:middle;overflow:hidden;text-overflow:ellipsis}
+  .eye-btn{border:0;background:transparent;color:var(--accent2);cursor:pointer;
+    font-size:16px;line-height:1;padding:2px 4px;margin-left:5px;vertical-align:middle}
+  .eye-btn:hover{color:var(--txt);transform:scale(1.1)}
+  .account-table tr:last-child td{border-bottom:none}
+  .account-table tbody tr:hover{background:rgba(88,166,255,.035)}
+  .account-table .phone{font-size:14px;font-weight:600;white-space:nowrap}
+  .account-table .points{font-size:19px;font-weight:800;color:var(--accent)}
+  .account-table .last-result{font-size:12px;color:var(--muted);margin-top:3px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .account-table .actions{display:flex;gap:6px}
+  .account-table .actions .btn{padding:6px 11px;font-size:12px;white-space:nowrap}
+  .table-status{display:flex;align-items:center;gap:7px;white-space:nowrap}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    padding:18px;position:relative;overflow:hidden;transition:.2s}
+  .card:hover{border-color:#3a4657}
+  .card .top{display:flex;justify-content:space-between;align-items:flex-start;
+    margin-bottom:10px}
+  .name{font-size:16px;font-weight:600}
+  .badge{font-size:11px;padding:3px 9px;border-radius:20px;font-weight:600}
+  .b-ok{background:rgba(63,185,80,.15);color:var(--ok)}
+  .b-fail{background:rgba(248,81,73,.15);color:var(--err)}
+  .b-idle{background:var(--chip);color:var(--muted)}
+  .bal{font-size:30px;font-weight:800;color:var(--accent);margin:4px 0}
+  .bal small{font-size:13px;color:var(--muted);font-weight:400}
+  .row{display:flex;justify-content:space-between;font-size:13px;
+    color:var(--muted);margin:5px 0}
+  .row b{color:var(--txt);font-weight:500}
+  .tok{font-family:monospace;font-size:11px;color:#586069;margin:8px 0;
+    word-break:break-all}
+  .card .acts{display:flex;gap:8px;margin-top:14px}
+  .card .acts .btn{flex:1;justify-content:center;padding:8px;font-size:13px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    padding:20px;margin-bottom:20px}
+  .panel h2{font-size:15px;margin-bottom:14px;color:var(--accent2);
+    display:flex;align-items:center;gap:8px}
+  .field{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  input,select,textarea{background:var(--panel2);border:1px solid var(--line);
+    color:var(--txt);padding:9px 12px;border-radius:8px;font-size:14px;
+    outline:none;transition:.15s}
+  input:focus,select:focus,textarea:focus{border-color:var(--accent2)}
+  textarea{width:100%;min-height:180px;resize:vertical;line-height:1.7;
+    font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+  input.grow{flex:1;min-width:140px}
+  .switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;
+    user-select:none}
+  .switch input{display:none}
+  .slider{width:42px;height:24px;background:var(--chip);border-radius:20px;
+    position:relative;transition:.2s;border:1px solid var(--line)}
+  .slider::after{content:"";position:absolute;width:18px;height:18px;
+    background:var(--muted);border-radius:50%;top:2px;left:2px;transition:.2s}
+  .switch input:checked+.slider{background:rgba(63,185,80,.25);
+    border-color:var(--ok)}
+  .switch input:checked+.slider::after{transform:translateX(18px);
+    background:var(--ok)}
+  .log{background:#0a0d12;border:1px solid var(--line);border-radius:10px;
+    padding:12px;font-family:monospace;font-size:12px;height:240px;
+    overflow-y:auto;line-height:1.7}
+  .log .ok{color:var(--ok)} .log .warn{color:var(--warn)}
+  .log .error{color:var(--err)} .log .info{color:var(--muted)}
+  .log .ts{color:#586069;margin-right:8px}
+  .empty{text-align:center;color:var(--muted);padding:50px;
+    border:1px dashed var(--line);border-radius:14px;grid-column:1/-1}
+  .toast{position:fixed;bottom:24px;right:24px;background:var(--panel2);
+    border:1px solid var(--line);border-left:4px solid var(--accent2);
+    padding:14px 18px;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.5);
+    transform:translateX(120%);transition:.3s;z-index:99;max-width:340px}
+  .toast.show{transform:translateX(0)}
+  .toast.ok{border-left-color:var(--ok)} .toast.err{border-left-color:var(--err)}
+  .modal{position:fixed;inset:0;background:rgba(0,0,0,.7);display:none;
+    align-items:center;justify-content:center;z-index:100;padding:20px}
+  .modal.show{display:flex}
+  .modal .box{background:var(--panel);border:1px solid var(--line);
+    border-radius:16px;padding:24px;width:100%;max-width:460px}
+  .modal .box h3{margin-bottom:16px;font-size:18px}
+  .modal .box label{display:block;font-size:13px;color:var(--muted);
+    margin:12px 0 5px}
+  .modal .box input{width:100%}
+  .hint{font-size:12px;color:var(--muted);margin-top:8px;line-height:1.6}
+  .stats{display:flex;gap:20px;flex-wrap:wrap;margin-bottom:20px}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;
+    padding:14px 20px;flex:1;min-width:140px}
+  .stat .n{font-size:26px;font-weight:800}
+  .stat .l{font-size:12px;color:var(--muted);margin-top:2px}
+  .foot{text-align:center;color:#484f58;font-size:12px;margin-top:30px}
+  .lock{position:fixed;inset:0;background:var(--bg);z-index:200;
+    display:none;align-items:center;justify-content:center;padding:20px}
+  .lock.show{display:flex}
+  .lock .box{max-width:360px;width:100%;text-align:center}
+  .lock .box h2{margin-bottom:8px}
+  .lock .box p{color:var(--muted);font-size:14px;margin-bottom:20px}
+  @media(max-width:600px){.grid{grid-template-columns:1fr}h1 .sub{display:block;margin:4px 0 0}}
+</style>
+</head>
+<body>
+<div class="lock" id="lock">
+  <div class="box">
+    <h2>🔒 登录小浣熊签到器</h2>
+    <p>请输入面板用户名和密码。</p>
+    <div style="text-align:left">
+      <label for="usernameInput" style="display:block;color:var(--muted);font-size:13px;margin-bottom:6px">用户名</label>
+      <input class="grow" id="usernameInput" type="text" value="admin" placeholder="用户名" autocomplete="username" style="width:100%">
+      <label for="authInput" style="display:block;color:var(--muted);font-size:13px;margin:14px 0 6px">密码</label>
+      <input class="grow" id="authInput" type="password" placeholder="密码" autocomplete="current-password" style="width:100%">
+    </div>
+    <button class="btn primary" id="loginBtn" style="margin-top:18px;width:100%;justify-content:center" onclick="saveAuth()">登录</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <header>
+    <h1>🦝 小浣熊签到器 <span class="sub">商汤 · 每日积分 · 多账号 · 自动续期</span></h1>
+    <div class="toolbar">
+      <button class="btn blue" onclick="refreshAll()">🔄 刷新状态</button>
+      <button class="btn" onclick="exportAccounts(this)">📤 导出账号</button>
+      <button class="btn" onclick="loadBalance()">💰 刷新余额</button>
+      <button class="btn primary" onclick="checkAll()">🎯 全部签到</button>
+      <button class="btn" onclick="openAdd()">➕ 添加账号</button>
+      <button class="btn" onclick="logout()">退出登录</button>
+    </div>
+  </header>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="grid" id="grid"></div>
+
+  <div class="panel">
+    <h2>⚙️ 自动签到设置</h2>
+    <div class="field">
+      <label class="switch">
+        <input type="checkbox" id="autoEnabled">
+        <span class="slider"></span>
+        <span>开启后台自动签到</span>
+      </label>
+      <input class="grow" id="checkinTimes" placeholder="签到时刻 HH:MM，多个用逗号分隔">
+      <button class="btn primary" onclick="saveSettings()">保存设置</button>
+    </div>
+    <div class="hint">时刻按北京时间(UTC+8)。例如 <code>08:30,20:00</code>。服务需常驻(如 Docker 容器)才会按时触发；纯 GitHub Actions 场景请改用工作流的 schedule。</div>
+  </div>
+
+  <div class="panel">
+    <h2>🔐 登录账号与安全</h2>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px">
+      <label>新用户名
+        <input id="panelUsername" autocomplete="username" placeholder="面板登录用户名" style="width:100%;margin-top:6px">
+      </label>
+      <label>当前密码
+        <input id="panelCurrentPassword" type="password" autocomplete="current-password" placeholder="验证当前密码" style="width:100%;margin-top:6px">
+      </label>
+      <label>新密码（至少 8 位）
+        <input id="panelNewPassword" type="password" autocomplete="new-password" placeholder="输入新密码" style="width:100%;margin-top:6px">
+      </label>
+      <label>确认新密码
+        <input id="panelConfirmPassword" type="password" autocomplete="new-password" placeholder="再次输入新密码" style="width:100%;margin-top:6px">
+      </label>
+    </div>
+    <button class="btn primary" style="margin-top:14px" onclick="savePanelCredentials()">保存登录账号</button>
+    <div class="hint">凭据保存在 NAS 的 data/store.json。保存后所有已登录页面都需要使用新账号密码重新登录。</div>
+  </div>
+
+  <div class="panel">
+    <h2>📜 运行日志</h2>
+    <div class="log" id="log"></div>
+  </div>
+
+  <div class="foot">Raccoon Checkin Web · 纯标准库 · 凭据只存本机 data 目录 · 仅供账号持有人维护自身权益</div>
+</div>
+
+<div class="modal" id="modal">
+  <div class="box">
+    <h3>➕ 添加小浣熊账号</h3>
+    <div class="tabs" style="display:flex;gap:8px;margin-bottom:6px">
+      <button class="btn primary" id="tabPwd" style="flex:1;justify-content:center" onclick="switchAddTab('pwd')">账号密码登录</button>
+      <button class="btn" id="tabTok" style="flex:1;justify-content:center" onclick="switchAddTab('tok')">Token 导入</button>
+      <button class="btn" id="tabBatch" style="flex:1;justify-content:center" onclick="switchAddTab('batch')">批量导入</button>
+    </div>
+    <div id="singleFields">
+    <label>备注名</label>
+    <input id="fName" placeholder="主号 / 小号1 …">
+    </div>
+    <div id="panePwd">
+      <label>手机号（必填）</label>
+      <input id="fPhone" placeholder="13800000000" autocomplete="username" inputmode="tel">
+      <label>密码（必填）</label>
+      <input id="fPassword" type="password" placeholder="小浣熊登录密码" autocomplete="current-password">
+      <label>区号</label>
+      <select id="fNation">
+        <option value="86">中国大陆 +86</option>
+        <option value="852">香港 +852</option>
+        <option value="853">澳门 +853</option>
+        <option value="81">日本 +81</option>
+      </select>
+      <div class="hint">直接用手机号+密码登录，面板会自动获取并加密保存 Token；Token 过期时会用密码自动重新登录，无需手动干预。</div>
+    </div>
+    <div id="paneTok" style="display:none">
+      <label>Access Token（JWT，必填）</label>
+      <input id="fToken" placeholder="eyJhbGciOi…">
+      <label>Refresh Token（强烈建议填，才能自动续期）</label>
+      <input id="fRefresh" placeholder="可留空">
+      <label>组织身份 office_identity（个人号留空）</label>
+      <input id="fOrg" placeholder="可留空">
+      <div class="hint">获取方式：登录小浣熊网页/桌面端 → F12 → Network 里找带 <code>Authorization: Bearer</code> 的请求头；或从桌面端 <code>~/.box-agent/config/auth.json</code> 拷贝 <code>access_token</code>/<code>refresh_token</code>。</div>
+    </div>
+    <div id="paneBatch" style="display:none">
+      <label>账号列表（每行一个）</label>
+      <textarea id="fBatch" placeholder="13800138000----密码1----主号&#10;13900139000----密码2----小号" spellcheck="false"></textarea>
+      <label>统一区号</label>
+      <select id="fBatchNation">
+        <option value="86">中国大陆 +86</option>
+        <option value="852">香港 +852</option>
+        <option value="853">澳门 +853</option>
+        <option value="81">日本 +81</option>
+      </select>
+      <div class="hint">格式：<code>手机号----密码----备注</code>，备注可省略；也支持逗号、Tab 或 <code>|</code> 分隔。已存在的手机号会跳过，单个失败不会中断其余账号。</div>
+      <div id="batchResult" class="hint" style="max-height:180px;overflow-y:auto"></div>
+    </div>
+    <div class="acts" style="display:flex;gap:10px;margin-top:18px">
+      <button class="btn" style="flex:1;justify-content:center" onclick="closeAdd()">取消</button>
+      <button class="btn primary" id="addSubmit" style="flex:1;justify-content:center" onclick="submitAdd()">登录并添加</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let AUTH = localStorage.getItem("raccoon_session") || "";
+// 清理旧版遗留的 ADMIN_TOKEN；浏览器不再保存管理口令。
+localStorage.removeItem("raccoon_auth");
+
+function toast(msg, type="info"){
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.className = "toast show " + (type==="ok"?"ok":type==="err"?"err":"");
+  setTimeout(()=>t.className="toast", 3500);
+}
+
+async function api(path, opts={}){
+  opts.headers = Object.assign({"Content-Type":"application/json"}, opts.headers||{});
+  if(AUTH) opts.headers["X-Auth"] = AUTH;
+  const r = await fetch(path, opts);
+  if(r.status===401){
+    AUTH = "";
+    localStorage.removeItem("raccoon_session");
+    document.getElementById("lock").classList.add("show");
+    throw new Error("unauthorized");
+  }
+  const d = await r.json();
+  if(!r.ok) throw new Error(d.error || "请求失败");
+  return d;
+}
+
+async function saveAuth(){
+  const btn = document.getElementById("loginBtn");
+  const username = document.getElementById("usernameInput").value.trim();
+  const password = document.getElementById("authInput").value;
+  if(!username || !password){ toast("请输入用户名和密码","err"); return; }
+  btn.disabled = true; btn.textContent = "登录中…";
+  try{
+    const r = await fetch("/api/login", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({username, password})
+    });
+    const d = await r.json();
+    if(!r.ok) throw new Error(d.error || "登录失败");
+    AUTH = d.token;
+    localStorage.setItem("raccoon_session", AUTH);
+    document.getElementById("authInput").value = "";
+    document.getElementById("lock").classList.remove("show");
+    await refreshAll();
+  }catch(e){
+    toast(e.message,"err");
+  }finally{
+    btn.disabled = false; btn.textContent = "登录";
+  }
+}
+
+async function logout(){
+  try{ await api("/api/logout",{method:"POST",body:"{}"}); }catch(e){}
+  AUTH = "";
+  localStorage.removeItem("raccoon_session");
+  document.getElementById("lock").classList.add("show");
+}
+
+let STATE = null;
+let PHONE_MASKED = localStorage.getItem("raccoon_phone_masked") === "1";
+function displayPhone(phone){
+  const value = String(phone || "");
+  return PHONE_MASKED ? value.replace(/^(\d{3})\d{4}/, "$1****") : value;
+}
+function togglePhoneMask(){
+  PHONE_MASKED = !PHONE_MASKED;
+  localStorage.setItem("raccoon_phone_masked", PHONE_MASKED ? "1" : "0");
+  if(STATE) renderGrid(STATE.accounts);
+}
+async function refreshAll(){
+  try{
+    const d = await api("/api/state");
+    STATE = d;
+    renderStats(d); renderGrid(d.accounts);
+    document.getElementById("autoEnabled").checked = !!d.settings.auto_enabled;
+    document.getElementById("checkinTimes").value = d.settings.checkin_times || "08:30";
+    if(d.panel) document.getElementById("panelUsername").value = d.panel.username || "admin";
+    loadLogs();
+  }catch(e){ if(String(e.message)!=="unauthorized") toast("加载失败: "+e.message,"err"); }
+}
+
+function renderStats(d){
+  const accs = d.accounts||[];
+  const today = new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
+  const done = accs.filter(a=>a.last_checkin_day===today).length;
+  const totalBal = accs.reduce((s,a)=>s+(a.balance>0?a.balance:0),0);
+  const needRe = accs.filter(a=>(a.last_result||"").includes("登录失效")).length;
+  document.getElementById("stats").innerHTML = `
+    <div class="stat"><div class="n">${accs.length}</div><div class="l">账号总数</div></div>
+    <div class="stat"><div class="n" style="color:var(--ok)">${done}</div><div class="l">今日已签</div></div>
+    <div class="stat"><div class="n" style="color:var(--accent)">${totalBal}</div><div class="l">积分合计</div></div>
+    <div class="stat"><div class="n" style="color:${needRe?'var(--err)':'var(--muted)'}">${needRe}</div><div class="l">需重新登录</div></div>`;
+}
+
+function esc(s){return (s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+
+function tokenLife(a){
+  const r=a.token_remaining_min;
+  if(r===null||r===undefined) return a.refresh_token?"未知(可自动续期)":"未知";
+  if(r<=0) return (a.auto_relogin?"已过期·自动重登":"已过期·需重登");
+  let t;
+  if(r>=60){const h=Math.floor(r/60); t=h>=24?(h/24|0)+"天"+(h%24)+"h":h+"h"+(r%60)+"m";}
+  else t=r+"分钟";
+  return "剩 "+t+(a.auto_relogin?"·自动续":"");
+}
+
+function renderGrid(accs){
+  const g = document.getElementById("grid");
+  if(!accs.length){ g.innerHTML = '<div class="empty">还没有账号，点右上角「➕ 添加账号」开始。</div>'; return; }
+  const today = new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
+  const rows = accs.map(a=>{
+    const okToday = a.last_checkin_day===today;
+    const badge = okToday ? '<span class="badge b-ok">今日已签 ✓</span>'
+      : (a.last_result||"").includes("失败") ? '<span class="badge b-fail">待处理</span>'
+      : '<span class="badge b-idle">未签到</span>';
+    const bal = a.balance>=0 ? a.balance : "—";
+    return `<tr>
+      <td title="${esc(a.uid||"")}"><div class="phone">${esc(displayPhone(a.name))}</div><div class="last-result">${esc(a.uid||"—")}</div></td>
+      <td><span class="points">${bal}</span> <small>积分</small></td>
+      <td>${tokenLife(a)}</td>
+      <td>${a.office_identity?"组织":"个人"}</td>
+      <td>${esc(a.last_at||"从未")}</td>
+      <td><div class="table-status">${badge}</div><div class="last-result" title="${esc(a.last_result||"未运行")}">${esc(a.last_result||"未运行")}</div></td>
+      <td><div class="actions">
+        <button class="btn blue" onclick="checkOne('${a.id}',this)">签到</button>
+        <button class="btn" onclick="claimOnboarding('${a.id}',this)">首登</button>
+        <button class="btn" onclick="exportAccounts(this,'${a.id}')">导出</button>
+        <button class="btn danger" onclick="del('${a.id}','${esc(a.name)}')">删除</button>
+      </div></td>
+    </tr>`;
+  }).join("");
+  g.innerHTML = `<table class="account-table"><colgroup>
+    <col style="width:19%"><col style="width:10%"><col style="width:15%">
+    <col style="width:7%"><col style="width:16%"><col style="width:11%"><col style="width:22%">
+    </colgroup><thead><tr><th>账号 / UID <button class="eye-btn" id="maskBtn" onclick="togglePhoneMask()" title="显示或隐藏完整手机号">${PHONE_MASKED?"👁️":"👁"}</button></th><th>积分</th><th>Token</th><th>身份</th><th>上次签到</th><th>状态</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+async function checkOne(id, btn){
+  btn.disabled=true; btn.textContent="签到中…";
+  try{ const d = await api("/api/checkin",{method:"POST",body:JSON.stringify({id})});
+    toast(`${d.result.name}: ${d.result.msg}`, d.ok?"ok":"err");
+    refreshAll();
+  }catch(e){ toast("签到失败: "+e.message,"err"); btn.disabled=false; btn.textContent="签到"; }
+}
+
+async function checkAll(){
+  toast("已触发全部签到，后台执行中…");
+  try{ await api("/api/checkin_all",{method:"POST",body:"{}"});
+    setTimeout(refreshAll, 2500); setTimeout(loadLogs, 2500);
+    let n=0; const iv=setInterval(()=>{ refreshAll(); if(++n>8)clearInterval(iv); },3000);
+  }catch(e){ toast("触发失败: "+e.message,"err"); }
+}
+
+async function claimOnboarding(id, btn){
+  btn.disabled=true; btn.textContent="领取中…";
+  try{
+    const d = await api("/api/accounts/onboarding",{method:"POST",body:JSON.stringify({id})});
+    const detail = d.results.map(r=>`${r.title}：${r.message}`).join("；");
+    toast(`${detail}；本次 +${d.points} 积分`, d.ok?"ok":"err");
+    refreshAll();
+  }catch(e){ toast("首登奖励领取失败: "+e.message,"err"); }
+  finally{ btn.disabled=false; btn.textContent="首登"; }
+}
+
+async function exportAccounts(btn, id=""){
+  btn.disabled = true;
+  try{
+    const d = await api("/api/accounts/export"+(id?`?id=${encodeURIComponent(id)}`:""));
+    const content = JSON.stringify(id ? d.accounts[0] : d.accounts, null, 2);
+    const blob = new Blob([content], {type:"application/json;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const day = new Date(Date.now()+8*3600e3).toISOString().slice(0,10);
+    const account = id && STATE ? STATE.accounts.find(x=>x.id===id) : null;
+    const label = account ? account.name.replace(/[^0-9A-Za-z_\-\u4e00-\u9fff]/g,"_") : "accounts";
+    a.href = url;
+    a.download = `raccoon-${label}-${day}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast(`已导出 ${d.total} 个账号`,"ok");
+  }catch(e){ toast("导出失败: "+e.message,"err"); }
+  finally{ btn.disabled=false; }
+}
+
+async function loadBalance(){
+  toast("已触发余额刷新");
+  try{ await api("/api/refresh_balance",{method:"POST",body:"{}"});
+    setTimeout(refreshAll,3000);
+  }catch(e){ toast("失败: "+e.message,"err"); }
+}
+
+async function del(id,name){
+  if(!confirm(`确定删除账号「${name}」？凭据将从本机移除。`)) return;
+  try{ await api("/api/accounts/delete",{method:"POST",body:JSON.stringify({id})});
+    toast("已删除","ok"); refreshAll();
+  }catch(e){ toast("删除失败: "+e.message,"err"); }
+}
+
+function openAdd(){ document.getElementById("modal").classList.add("show"); }
+function closeAdd(){ document.getElementById("modal").classList.remove("show"); }
+let ADD_TAB = "pwd";
+function switchAddTab(t){
+  ADD_TAB = t;
+  document.getElementById("singleFields").style.display = t==="batch"?"none":"";
+  document.getElementById("panePwd").style.display = t==="pwd"?"":"none";
+  document.getElementById("paneTok").style.display = t==="tok"?"":"none";
+  document.getElementById("paneBatch").style.display = t==="batch"?"":"none";
+  document.getElementById("tabPwd").className = "btn" + (t==="pwd"?" primary":"");
+  document.getElementById("tabTok").className = "btn" + (t==="tok"?" primary":"");
+  document.getElementById("tabBatch").className = "btn" + (t==="batch"?" primary":"");
+  document.getElementById("addSubmit").textContent = t==="pwd"?"登录并添加":t==="batch"?"开始批量导入":"保存";
+}
+async function submitAdd(){
+  const btn = document.getElementById("addSubmit");
+  const name = fName.value.trim();
+  let path, body;
+  if(ADD_TAB === "pwd"){
+    const phone = fPhone.value.trim(), password = fPassword.value;
+    if(!phone || !password){ toast("请输入手机号和密码","err"); return; }
+    path = "/api/accounts/login";
+    body = { name, phone, password, nation_code: fNation.value };
+  } else if(ADD_TAB === "batch") {
+    const text = fBatch.value.trim();
+    if(!text){ toast("请粘贴账号列表","err"); return; }
+    path = "/api/accounts/batch";
+    body = { text, nation_code: fBatchNation.value };
+  } else {
+    const token = fToken.value.trim();
+    if(!token){ toast("Access Token 不能为空","err"); return; }
+    path = "/api/accounts";
+    body = { name, token, refresh_token: fRefresh.value.trim(), office_identity: fOrg.value.trim() };
+  }
+  btn.disabled = true; btn.textContent = ADD_TAB==="batch"?"正在逐个登录…":"登录中…";
+  try{
+    const d = await api(path,{method:"POST",body:JSON.stringify(body)});
+    if(ADD_TAB === "batch"){
+      toast(`批量完成：成功 ${d.imported}，跳过 ${d.skipped}，失败 ${d.failed}`, d.failed?"err":"ok");
+      document.getElementById("batchResult").innerHTML = d.results.map(r=>
+        `<div style="color:${r.ok?'var(--ok)':r.skipped?'var(--warn)':'var(--err)'}">${esc(r.phone)} · ${esc(r.message)}</div>`
+      ).join("");
+      fBatch.value = "";
+      refreshAll();
+    }else{
+      toast(ADD_TAB==="pwd"?"登录成功，已添加账号":"已添加账号","ok"); closeAdd();
+      ["fName","fPhone","fPassword","fToken","fRefresh","fOrg"].forEach(i=>document.getElementById(i).value="");
+      refreshAll();
+    }
+  }catch(e){ toast(e.message,"err"); }
+  finally{ btn.disabled=false; btn.textContent = ADD_TAB==="pwd"?"登录并添加":ADD_TAB==="batch"?"开始批量导入":"保存"; }
+}
+
+async function saveSettings(){
+  try{ await api("/api/settings",{method:"POST",body:JSON.stringify({
+    auto_enabled:document.getElementById("autoEnabled").checked,
+    checkin_times:document.getElementById("checkinTimes").value.trim()||"08:30"
+  })}); toast("设置已保存","ok"); refreshAll();
+  }catch(e){ toast("保存失败: "+e.message,"err"); }
+}
+
+async function savePanelCredentials(){
+  const username = document.getElementById("panelUsername").value.trim();
+  const currentPassword = document.getElementById("panelCurrentPassword").value;
+  const newPassword = document.getElementById("panelNewPassword").value;
+  const confirmPassword = document.getElementById("panelConfirmPassword").value;
+  if(!username){ toast("请输入新用户名","err"); return; }
+  if(newPassword.length<8){ toast("新密码至少 8 位","err"); return; }
+  if(newPassword!==confirmPassword){ toast("两次输入的新密码不一致","err"); return; }
+  try{
+    await api("/api/panel_credentials",{method:"POST",body:JSON.stringify({
+      current_password:currentPassword, new_username:username,
+      new_password:newPassword, confirm_password:confirmPassword
+    })});
+    ["panelCurrentPassword","panelNewPassword","panelConfirmPassword"].forEach(id=>document.getElementById(id).value="");
+    AUTH = "";
+    localStorage.removeItem("raccoon_session");
+    document.getElementById("usernameInput").value = username;
+    document.getElementById("authInput").value = "";
+    document.getElementById("lock").classList.add("show");
+  }catch(e){ if(String(e.message)!=="unauthorized") toast("保存失败: "+e.message,"err"); }
+}
+
+async function loadLogs(){
+  try{ const d = await api("/api/logs");
+    document.getElementById("log").innerHTML = (d.logs||[]).slice().reverse()
+      .map(l=>`<div class="${l.level}"><span class="ts">${l.ts}</span>${esc(l.msg)}</div>`).join("")
+      || '<div class="info">暂无日志</div>';
+  }catch(e){}
+}
+
+// 登录框支持回车提交
+document.getElementById("authInput").addEventListener("keydown", e=>{
+  if(e.key==="Enter") saveAuth();
+});
+document.getElementById("usernameInput").addEventListener("keydown", e=>{
+  if(e.key==="Enter") document.getElementById("authInput").focus();
+});
+
+// 启动
+(async function(){
+  await refreshAll();
+  if(!document.getElementById("lock").classList.contains("show")) {
+    // 自动轮询
+    setInterval(()=>{ if(!document.hidden) { loadLogs(); } }, 8000);
+  }
+})();
+</script>
+</body>
+</html>

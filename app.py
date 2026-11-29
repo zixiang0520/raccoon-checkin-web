@@ -1,0 +1,557 @@
+"""商汤小浣熊多账号签到 · Web 面板 · 零第三方依赖（http.server）。
+
+启动：
+    python3 app.py
+环境变量：
+    RACCOON_HOST          监听地址，默认 0.0.0.0
+    RACCOON_PORT          端口，默认 8788
+    RACCOON_DATA_DIR      数据目录，默认 ./data
+    RACCOON_ADMIN_USERNAME 首次初始化面板用户名，默认 admin
+    RACCOON_ADMIN_PASSWORD 首次初始化面板密码；面板修改后以 NAS 数据目录为准
+    RACCOON_ADMIN_TOKEN   旧版管理口令，仅用于第一次初始化登录密码
+    RACCOON_TOKENS        启动期一次性导入账号；多账号换行或 & 分隔，
+                          单条格式：备注|access_token|refresh_token[|office_identity]
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from datetime import datetime, timezone, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import core
+
+HOST = os.environ.get("RACCOON_HOST", "0.0.0.0")
+PORT = int(os.environ.get("RACCOON_PORT", "8788"))
+DATA_DIR = os.environ.get("RACCOON_DATA_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
+ADMIN_USERNAME = os.environ.get("RACCOON_ADMIN_USERNAME", "admin")
+# 仅用于首次初始化；面板修改后凭据持久化在 data/store.json。
+INITIAL_PASSWORD = os.environ.get("RACCOON_ADMIN_PASSWORD") or os.environ.get("RACCOON_ADMIN_TOKEN", "")
+SESSION_TTL = 7 * 24 * 3600
+SESSIONS = {}         # 随机会话 ID -> 过期 Unix 时间；不保存登录密码
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CST = timezone(timedelta(hours=8))
+
+os.makedirs(DATA_DIR, exist_ok=True)
+STORE = core.Store(os.path.join(DATA_DIR, "store.json"))
+LOCK = threading.Lock()
+LOGS = []          # [{ts, level, msg}]
+SCHED_STOP = threading.Event()
+SCHED_THREAD = None
+
+
+# ---------------------------------------------------------------- 面板凭据
+# 用户名和 PBKDF2 密码摘要存 data/store.json；环境变量只负责第一次初始化。
+def _new_password_record(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310000)
+    return (base64.b64encode(salt).decode("ascii"),
+            base64.b64encode(digest).decode("ascii"))
+
+
+def _password_matches(password, salt_text, expected_text):
+    if not salt_text or not expected_text:
+        return False
+    try:
+        salt = base64.b64decode(salt_text)
+        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 310000)
+        return hmac.compare_digest(base64.b64encode(actual).decode("ascii"), expected_text)
+    except Exception:
+        return False
+
+
+def _panel_auth_enabled():
+    return bool(STORE.settings.get("panel_password_hash"))
+
+
+def ensure_panel_credentials():
+    changed = False
+    if not STORE.settings.get("panel_username"):
+        STORE.settings["panel_username"] = ADMIN_USERNAME
+        changed = True
+    if INITIAL_PASSWORD and not _panel_auth_enabled():
+        salt, digest = _new_password_record(INITIAL_PASSWORD)
+        STORE.settings["panel_password_salt"] = salt
+        STORE.settings["panel_password_hash"] = digest
+        changed = True
+    if changed:
+        STORE.save()
+
+
+def log(msg, level="info"):
+    entry = {"ts": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"), "level": level, "msg": msg}
+    with LOCK:
+        LOGS.append(entry)
+        del LOGS[:-500]
+    print("[%s] %s" % (entry["ts"], msg), flush=True)
+
+
+def state_payload():
+    with LOCK:
+        accs = [a.public() for a in STORE.accounts]
+        # 登录摘要和 salt 只留在服务端，绝不下发到浏览器。
+        settings = {k: v for k, v in STORE.settings.items() if not k.startswith("panel_")}
+        panel = {"username": STORE.settings.get("panel_username", ADMIN_USERNAME)}
+    settings.setdefault("auto_enabled", False)
+    settings.setdefault("checkin_times", "08:30")
+    return {"accounts": accs, "settings": settings, "panel": panel}
+
+
+def do_checkin(acc_id):
+    acc = STORE.get(acc_id)
+    if not acc:
+        return None
+    res = core.checkin(acc)
+    with LOCK:
+        STORE.save()
+    log("%s：%s" % (acc.name, res.get("msg", "")), "ok" if res.get("ok") else "err")
+    return res
+
+
+def checkin_all():
+    with LOCK:
+        ids = [a.id for a in STORE.accounts]
+    log("触发全部签到，共 %d 个账号" % len(ids))
+    for i in ids:
+        try:
+            do_checkin(i)
+        except Exception as e:
+            log("签到异常：%s" % e, "err")
+
+
+def refresh_balance():
+    with LOCK:
+        accs = list(STORE.accounts)
+    for a in accs:
+        try:
+            core.ensure_token(a)
+            a.balance = core.get_balance(a)
+        except Exception as e:
+            log("%s 余额刷新失败：%s" % (a.name, e), "err")
+    with LOCK:
+        STORE.save()
+    log("余额刷新完成")
+
+
+# ---------------------------------------------------------------- 定时调度
+def _scheduler():
+    last_fired = set()
+    while not SCHED_STOP.is_set():
+        try:
+            s = STORE.settings
+            if s.get("auto_enabled"):
+                now = datetime.now(CST)
+                today = now.strftime("%Y-%m-%d")
+                times = [t.strip() for t in (s.get("checkin_times") or "08:30").split(",") if t.strip()]
+                for t in times:
+                    key = today + " " + t
+                    hhmm = now.strftime("%H:%M")
+                    if hhmm == t and key not in last_fired:
+                        last_fired.add(key)
+                        log("到达计划时间 %s，自动签到" % t)
+                        checkin_all()
+                # 只保留今天的触发记录
+                last_fired = {k for k in last_fired if k.startswith(today)}
+        except Exception as e:
+            log("调度异常：%s" % e, "err")
+        SCHED_STOP.wait(20)
+
+
+def start_scheduler():
+    global SCHED_THREAD
+    if SCHED_THREAD and SCHED_THREAD.is_alive():
+        return
+    SCHED_STOP.clear()
+    SCHED_THREAD = threading.Thread(target=_scheduler, daemon=True)
+    SCHED_THREAD.start()
+
+
+# ---------------------------------------------------------------- 批量导入
+def parse_account_batch(text):
+    """每行一个账号：手机号----密码[----备注]，也支持逗号、Tab 或 |。"""
+    items = []
+    for line_no, raw in enumerate((text or "").replace("\r", "").split("\n"), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "----" in line:
+            seg = line.split("----", 2)
+        elif "\t" in line:
+            seg = line.split("\t", 2)
+        elif "|" in line:
+            seg = line.split("|", 2)
+        elif "," in line or "，" in line:
+            seg = re.split("[,，]", line, maxsplit=2)
+        else:
+            raise ValueError("第 %d 行格式错误，请使用：手机号----密码----备注（备注可省略）" % line_no)
+        phone = seg[0].strip()
+        password = seg[1].strip() if len(seg) > 1 else ""
+        name = seg[2].strip() if len(seg) > 2 else ""
+        if not phone or not password:
+            raise ValueError("第 %d 行缺少手机号或密码" % line_no)
+        items.append({"phone": phone, "password": password, "name": name, "line": line_no})
+    if not items:
+        raise ValueError("请至少输入一个账号")
+    if len(items) > 200:
+        raise ValueError("单次最多导入 200 个账号")
+    return items
+
+
+# ---------------------------------------------------------------- HTTP
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    # ---- 工具 ----
+    def _send(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _file(self, path, ctype):
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            self._send(404, {"error": "not found"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            return json.loads(raw or b"{}")
+        except Exception:
+            return {}
+
+    def _authed(self):
+        if not _panel_auth_enabled():
+            return True
+        token = self.headers.get("X-Auth", "")
+        if not token:
+            return False
+        with LOCK:
+            expires = SESSIONS.get(token, 0)
+            if expires <= time.time():
+                SESSIONS.pop(token, None)
+                return False
+            return True
+
+    def _login(self):
+        body = self._body()
+        username = str(body.get("username") or "")
+        password = str(body.get("password") or "")
+        with LOCK:
+            saved_username = str(STORE.settings.get("panel_username", ADMIN_USERNAME))
+            salt = STORE.settings.get("panel_password_salt", "")
+            expected = STORE.settings.get("panel_password_hash", "")
+        if not expected:
+            self._send(200, {"ok": True, "token": "", "expires_in": 0})
+            return
+        user_ok = hmac.compare_digest(username, saved_username)
+        password_ok = _password_matches(password, salt, expected)
+        if not (user_ok and password_ok):
+            self._send(401, {"error": "用户名或密码错误"})
+            return
+        token = secrets.token_urlsafe(32)
+        expires = time.time() + SESSION_TTL
+        with LOCK:
+            now = time.time()
+            for old_token, old_expires in list(SESSIONS.items()):
+                if old_expires <= now:
+                    SESSIONS.pop(old_token, None)
+            SESSIONS[token] = expires
+        log("面板登录成功：%s" % saved_username)
+        self._send(200, {"ok": True, "token": token, "expires_in": SESSION_TTL})
+
+    def _logout(self):
+        token = self.headers.get("X-Auth", "")
+        with LOCK:
+            SESSIONS.pop(token, None)
+        self._send(200, {"ok": True})
+
+    def _change_panel_credentials(self, body):
+        current_password = str(body.get("current_password") or "")
+        new_username = str(body.get("new_username") or "").strip()
+        new_password = str(body.get("new_password") or "")
+        confirm_password = str(body.get("confirm_password") or "")
+        if not new_username or len(new_username) > 64:
+            self._send(400, {"error": "用户名长度为 1～64 个字符"})
+            return
+        if len(new_password) < 8 or len(new_password) > 256:
+            self._send(400, {"error": "新密码长度至少 8 位"})
+            return
+        if new_password != confirm_password:
+            self._send(400, {"error": "两次输入的新密码不一致"})
+            return
+        with LOCK:
+            salt = STORE.settings.get("panel_password_salt", "")
+            expected = STORE.settings.get("panel_password_hash", "")
+        if expected and not _password_matches(current_password, salt, expected):
+            self._send(400, {"error": "当前密码错误"})
+            return
+        new_salt, new_digest = _new_password_record(new_password)
+        with LOCK:
+            STORE.settings["panel_username"] = new_username
+            STORE.settings["panel_password_salt"] = new_salt
+            STORE.settings["panel_password_hash"] = new_digest
+            STORE.save()
+            SESSIONS.clear()  # 修改凭据后，所有旧会话都需要重新登录
+        log("面板登录账号已修改：%s" % new_username)
+        self._send(200, {"ok": True, "reauth": True})
+
+    # ---- 路由 ----
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self._send(200, {"ok": True, "ts": time.time()})
+            return
+        if path in ("/", "/index.html"):
+            self._file(os.path.join(BASE_DIR, "static", "index.html"), "text/html; charset=utf-8")
+            return
+        if not self._authed():
+            self._send(401, {"error": "unauthorized"})
+            return
+        if path == "/api/state":
+            self._send(200, state_payload())
+        elif path == "/api/accounts/export":
+            export_id = ""
+            if "?" in self.path:
+                for param in self.path.split("?", 1)[1].split("&"):
+                    if param.startswith("id="):
+                        export_id = param[3:]
+                        break
+            with LOCK:
+                accounts = [{"name": a.name, "access_token": a.token,
+                             "refresh_token": a.refresh_token,
+                             "office_identity": a.office_identity}
+                            for a in STORE.accounts if not export_id or a.id == export_id]
+            if export_id and not accounts:
+                self._send(404, {"error": "账号不存在"})
+                return
+            self._send(200, {"accounts": accounts, "total": len(accounts)})
+        elif path == "/api/logs":
+            with LOCK:
+                logs = list(LOGS)[-200:]
+            self._send(200, {"logs": logs})
+        else:
+            self._send(404, {"error": "not found"})
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/api/login":
+            self._login()
+            return
+        if path == "/api/logout":
+            self._logout()
+            return
+        if not self._authed():
+            self._send(401, {"error": "unauthorized"})
+            return
+        body = self._body()
+        if path == "/api/panel_credentials":
+            self._change_panel_credentials(body)
+        elif path == "/api/accounts":
+            token = (body.get("token") or "").strip()
+            if not token:
+                self._send(400, {"error": "Access Token 不能为空"})
+                return
+            refresh = (body.get("refresh_token") or "").strip()
+            uid = core._jwt_uid(token)
+            with LOCK:
+                duplicate = any(a.token == token or (refresh and a.refresh_token == refresh)
+                                or (uid and a.uid == uid) for a in STORE.accounts)
+            if duplicate:
+                self._send(409, {"error": "该账号已添加，请勿重复导入"})
+                return
+            with LOCK:
+                acc = STORE.add(body.get("name") or "账号", token,
+                                body.get("refresh_token") or "",
+                                body.get("office_identity") or "",
+                                body.get("phone") or "",
+                                body.get("nation_code") or "86",
+                                body.get("password") or "")
+            log("添加账号：%s" % acc.name)
+            self._send(200, {"ok": True, "account": acc.public()})
+        elif path == "/api/accounts/login":
+            # 账号密码登录：手机号+密码 → 官方接口换 token → 入库
+            name = (body.get("name") or "").strip()
+            phone = (body.get("phone") or "").strip()
+            password = str(body.get("password") or "")
+            nation_code = (body.get("nation_code") or "86").strip()
+            if not phone or not password:
+                self._send(400, {"error": "手机号和密码不能为空"})
+                return
+            with LOCK:
+                duplicate = any(a.phone == phone and (a.nation_code or "86") == nation_code
+                                for a in STORE.accounts)
+            if duplicate:
+                self._send(409, {"error": "手机号 %s 已添加，请勿重复添加" % phone})
+                return
+            try:
+                access, refresh, office = core.login_with_password(
+                    phone, password, nation_code)
+            except Exception as e:
+                self._send(400, {"error": str(e)})
+                return
+            with LOCK:
+                acc = STORE.add(name or phone, access, refresh,
+                                office, phone, nation_code, password)
+            # 登录成功后立刻拉一次余额, 加完号积分当场就有
+            try:
+                bal = core.get_balance(acc)
+                with LOCK:
+                    acc.balance = bal
+                    STORE.save()
+            except Exception as e:
+                log("%s 拉取余额失败：%s" % (acc.name, e), "err")
+            log("账号密码登录成功并添加：%s（%s）" % (acc.name, phone))
+            self._send(200, {"ok": True, "account": acc.public()})
+        elif path == "/api/accounts/batch":
+            nation_code = str(body.get("nation_code") or "86").strip()
+            try:
+                items = parse_account_batch(str(body.get("text") or ""))
+            except ValueError as e:
+                self._send(400, {"error": str(e)})
+                return
+            results = []
+            imported = skipped = failed = 0
+            for item in items:
+                phone, password = item["phone"], item["password"]
+                name = item["name"] or phone
+                with LOCK:
+                    exists = any(a.phone == phone and a.nation_code == nation_code
+                                 for a in STORE.accounts)
+                if exists:
+                    skipped += 1
+                    results.append({"phone": phone, "name": name, "ok": False,
+                                    "skipped": True, "message": "账号已存在，已跳过"})
+                    continue
+                try:
+                    access, refresh, office = core.login_with_password(
+                        phone, password, nation_code)
+                    with LOCK:
+                        acc = STORE.add(name, access, refresh, office,
+                                        phone, nation_code, password)
+                    try:
+                        bal = core.get_balance(acc)
+                        with LOCK:
+                            acc.balance = bal
+                            STORE.save()
+                    except Exception as e:
+                        log("批量导入：%s 拉取余额失败：%s" % (name, e), "err")
+                    imported += 1
+                    results.append({"phone": phone, "name": name, "ok": True,
+                                    "skipped": False, "message": "导入成功"})
+                    log("批量导入成功：%s（%s）" % (name, phone))
+                except Exception as e:
+                    failed += 1
+                    results.append({"phone": phone, "name": name, "ok": False,
+                                    "skipped": False, "message": str(e)})
+                    log("批量导入失败：%s（%s）：%s" % (name, phone, e), "err")
+            self._send(200, {"ok": True, "total": len(items), "imported": imported,
+                             "skipped": skipped, "failed": failed, "results": results})
+        elif path == "/api/accounts/onboarding":
+            acc = STORE.get(body.get("id"))
+            if not acc:
+                self._send(404, {"error": "账号不存在"})
+                return
+            if not core.ensure_token(acc):
+                self._send(401, {"error": "登录态已过期，自动续期失败"})
+                return
+            results = core.claim_onboarding(acc)
+            with LOCK:
+                STORE.save()
+            points = sum(r["points"] for r in results)
+            ok = all(r["ok"] for r in results)
+            log("%s 首登奖励：本次 +%d，电脑端/手机端状态已更新" % (acc.name, points),
+                "ok" if ok else "err")
+            self._send(200, {"ok": ok, "results": results, "points": points,
+                             "balance": acc.balance})
+        elif path == "/api/accounts/delete":
+            with LOCK:
+                STORE.remove(body.get("id"))
+            log("删除账号 %s" % body.get("id"))
+            self._send(200, {"ok": True})
+        elif path == "/api/checkin":
+            res = do_checkin(body.get("id"))
+            if res is None:
+                self._send(404, {"error": "账号不存在"})
+            else:
+                self._send(200, {"ok": res.get("ok"), "result": res})
+        elif path == "/api/checkin_all":
+            threading.Thread(target=checkin_all, daemon=True).start()
+            self._send(200, {"ok": True})
+        elif path == "/api/refresh_balance":
+            threading.Thread(target=refresh_balance, daemon=True).start()
+            self._send(200, {"ok": True})
+        elif path == "/api/settings":
+            with LOCK:
+                STORE.settings["auto_enabled"] = bool(body.get("auto_enabled"))
+                STORE.settings["checkin_times"] = (body.get("checkin_times") or "08:30").strip()
+                STORE.save()
+            log("设置已保存：auto=%s times=%s" % (body.get("auto_enabled"), body.get("checkin_times")))
+            self._send(200, {"ok": True})
+        else:
+            self._send(404, {"error": "not found"})
+
+
+def import_env_tokens():
+    raw = os.environ.get("RACCOON_TOKENS", "").strip()
+    if not raw:
+        return
+    parts = [p for chunk in raw.split("&") for p in chunk.splitlines() if p.strip()]
+    existing = {a.token for a in STORE.accounts}
+    for p in parts:
+        seg = [s.strip() for s in p.split("|")]
+        if len(seg) < 2:
+            continue
+        name, at = seg[0], seg[1]
+        rt = seg[2] if len(seg) > 2 else ""
+        org = seg[3] if len(seg) > 3 else ""
+        if at and at not in existing:
+            with LOCK:
+                STORE.add(name, at, rt, org)
+            log("环境变量导入账号：%s" % name)
+
+
+def main():
+    ensure_panel_credentials()
+    # 已有账号统一用完整手机号作为名称，面板可用“脱敏”按钮隐藏第 4～7 位。
+    names_changed = False
+    for acc in STORE.accounts:
+        if acc.phone and acc.name != acc.phone:
+            acc.name = acc.phone
+            names_changed = True
+    if names_changed:
+        STORE.save()
+    if HOST not in ("127.0.0.1", "localhost", "::1") and not _panel_auth_enabled():
+        log("警告：尚未在面板设置登录密码", "err")
+    import_env_tokens()
+    start_scheduler()
+    log("小浣熊签到面板启动：http://%s:%d （账号 %d 个）" % (HOST, PORT, len(STORE.accounts)))
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        SCHED_STOP.set()
+        srv.shutdown()
+
+
+if __name__ == "__main__":
+    main()
