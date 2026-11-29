@@ -406,9 +406,18 @@ function renderGrid(accs){
   const rows = accs.map(a=>{
     const okToday = a.last_checkin_day===today;
     const picked = SELECTED.has(a.id);
+    const lastMd = a.last_checkin_day ? a.last_checkin_day.slice(5) : "";
     const badge = okToday ? '<span class="badge b-ok">今日已签 ✓</span>'
-      : (a.last_result||"").includes("失败") ? '<span class="badge b-fail">待处理</span>'
-      : '<span class="badge b-idle">未签到</span>';
+      : (a.last_result||"").includes("失败") ? '<span class="badge b-fail">今日未签</span>'
+      : '<span class="badge b-idle">今日未签</span>';
+    // 历史结果加日期前缀、把「今日」改成「当日」，否则跨天后
+    // 「成功 · 今日已签到」会被误读成今天已经签过。
+    let resultText = a.last_result || "未运行";
+    if(!okToday){
+      resultText = resultText.replace(/今日/g, "当日");
+      if(lastMd) resultText = `[${lastMd}] ` + resultText;
+    }
+    const shortAt = a.last_at ? a.last_at.slice(5,16) : "从未";
     const bal = a.balance>=0 ? a.balance : "—";
     return `<tr class="${picked?"picked":""}">
       <td class="sel-cell"><input type="checkbox" class="row-sel" data-id="${a.id}" onchange="toggleSelect(this)" ${picked?"checked":""} aria-label="选择账号"></td>
@@ -416,8 +425,8 @@ function renderGrid(accs){
       <td><span class="points">${bal}</span> <small>积分</small></td>
       <td>${tokenLife(a)}</td>
       <td>${a.office_identity?"组织":"个人"}</td>
-      <td>${esc(a.last_at||"从未")}</td>
-      <td><div class="table-status">${badge}</div><div class="last-result" title="${esc(a.last_result||"未运行")}">${esc(a.last_result||"未运行")}</div></td>
+      <td title="${esc(a.last_at||"从未")}">${esc(shortAt)}</td>
+      <td><div class="table-status">${badge}</div><div class="last-result" title="${esc(resultText)}">${esc(resultText)}</div></td>
       <td><div class="actions">
         <button class="btn blue" onclick="checkOne('${a.id}',this)">签到</button>
         <button class="btn" onclick="claimOnboarding('${a.id}',this)">首登</button>

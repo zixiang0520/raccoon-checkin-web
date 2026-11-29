@@ -450,13 +450,13 @@ def checkin(acc: Account, *, skip_onboarding=True) -> dict:
     if points > 0:
         res["ok"] = True
         res["action"] = "already" if already else "claimed"
-        res["msg"] = "今日积分 +%d" % points
+        res["msg"] = "积分 +%d" % points
     elif grants_error:
         res["action"] = "unreadable"
-        res["msg"] = "未能核对今日入账：%s" % grants_error
+        res["msg"] = "未能核对入账：%s" % grants_error
     else:
         res["action"] = "inactive"
-        res["msg"] = "今日未见积分入账，尚未确认领取"
+        res["msg"] = "未查到积分入账，尚未确认领取"
     _stamp(acc, res)
     return res
 
