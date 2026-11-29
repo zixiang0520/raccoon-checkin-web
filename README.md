@@ -25,9 +25,16 @@
 
 ## 快速开始
 
-### 方式一：Docker（推荐）
+### 方式一：Docker（从源码构建，推荐）
+
+不需要任何镜像仓库权限，clone 下来就能构建：
 
 ```bash
+git clone https://github.com/zixiang0520/raccoon-checkin-web.git
+cd raccoon-checkin-web
+
+docker build -t raccoon-checkin-web .
+
 docker run -d --name raccoon-checkin \
   --restart unless-stopped \
   -p 8788:8788 \
@@ -35,7 +42,7 @@ docker run -d --name raccoon-checkin \
   -e RACCOON_ADMIN_USERNAME=admin \
   -e RACCOON_ADMIN_PASSWORD='换成你的强密码' \
   -v $(pwd)/data:/app/data \
-  ghcr.io/zixiang0520/raccoon-checkin-web:latest
+  raccoon-checkin-web
 ```
 
 浏览器打开 `http://服务器IP:8788`，用上面的用户名密码登录。
@@ -50,7 +57,22 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-### 方式三：本地直接跑
+### 方式三：已发布镜像（ghcr.io）
+
+仓库打 tag 后会自动构建 amd64 / arm64 双架构镜像：
+
+```bash
+docker run -d --name raccoon-checkin \
+  --restart unless-stopped -p 8788:8788 -e TZ=Asia/Shanghai \
+  -e RACCOON_ADMIN_USERNAME=admin -e RACCOON_ADMIN_PASSWORD='换成你的强密码' \
+  -v $(pwd)/data:/app/data \
+  ghcr.io/zixiang0520/raccoon-checkin-web:latest
+```
+
+> 若 `docker pull` 报 not found，说明包可见性还是 private（GitHub 新建包的默认值），
+> 请用方式一或方式二自行构建，仓库维护者可在 package 设置里改成 Public。
+
+### 方式四：本地直接跑
 
 ```bash
 git clone https://github.com/zixiang0520/raccoon-checkin-web.git
