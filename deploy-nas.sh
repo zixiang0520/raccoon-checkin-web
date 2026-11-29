@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
-# 把本地改动同步到 NAS 并重启容器。
-# 线上把 /vol1/1000/docker/raccoon-checkin-web bind 到容器的 /app，
-# 所以改 Python / 前端不需要重建镜像，上传 + restart 即可生效。
+# 可选：把自己维护的实例同步到飞牛 fnOS NAS（普通 Docker 用户用不到本脚本）。
+#
+# 线上用 bind mount 部署时，改代码不需要重建镜像，上传 + 重启容器即可：
+#   容器内 /app  ←→  宿主 /vol1/1000/docker/raccoon-checkin-web
+#
+# 依赖：fnos-cli（飞牛 fnOS 命令行工具，见 https://github.com/zixiang0520/fnos-cli）
 #
 # 用法：
-#   ./deploy-nas.sh          # 上传全部源码并重启
-#   ./deploy-nas.sh --dry    # 只打印将执行的动作
+#   FNOS_CLI=/path/to/fnos-cli \
+#   REMOTE_DIR=/vol1/1000/docker/raccoon-checkin-web \
+#   ./deploy-nas.sh
+#   ./deploy-nas.sh --dry     # 只打印将执行的命令
 set -euo pipefail
 
-CLI="${FNOS_CLI:-/root/.octop/agents/RACWC7/.octop/skills/fnos/scripts/fnos-cli}"
+CLI="${FNOS_CLI:-$(command -v fnos-cli 2>/dev/null || true)}"
+if [[ -z "$CLI" || ! -x "$CLI" ]]; then
+  echo "找不到 fnos-cli，请用 FNOS_CLI=/path/to/fnos-cli 指定" >&2
+  exit 1
+fi
 PROFILE="${FNOS_PROFILE:-home}"
-REMOTE="${REMOTE_DIR:-/vol1/1000/docker/raccoon-checkin-web}"
+REMOTE="${REMOTE_DIR:?请设置 REMOTE_DIR，例如 /vol1/1000/docker/raccoon-checkin-web}"
 CONTAINER="${CONTAINER_NAME:-raccoon-checkin}"
+SITE="${SITE_URL:-http://<NAS 地址>:8788}"
 
 cd "$(dirname "$0")"
 
@@ -37,4 +47,4 @@ nas file upload "$REMOTE/static" "$PWD/static/index.html" --overwrite replace --
 echo "==> 重启容器 $CONTAINER"
 nas docker container restart "$CONTAINER" --yes
 
-echo "==> 完成。访问 http://nas.zx.al:8788 （重启后内存会话清空，需要重新登录面板）"
+echo "==> 完成，访问 $SITE（重启会清空内存会话，需重新登录面板）"
