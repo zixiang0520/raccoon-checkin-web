@@ -20,6 +20,26 @@ docker compose up -d --build
 
 浏览器打开 `http://服务器IP:8788`，输入 ADMIN_TOKEN，右上角「➕ 添加账号」填入 Token 即可。
 
+## 部署到 NAS（bind mount，改代码免重建镜像）
+
+线上容器把宿主目录直接挂进 `/app`：
+
+```
+/vol1/1000/docker/raccoon-checkin-web  →  /app
+/vol1/1000/docker/raccoon-checkin-web/data  →  凭据与运行数据
+```
+
+所以改 `app.py` / `core.py` / `static/index.html` 后只需上传 + 重启容器，不必重新构建镜像：
+
+```bash
+./deploy-nas.sh          # 上传源码并 restart 容器
+./deploy-nas.sh --dry    # 只预览将执行的命令
+```
+
+> 重启会清空内存里的面板会话，需要重新登录一次。凭据在 `data/store.json`，不受影响。
+
+容器由 fnos 面板直接管理（非 compose），`docker-compose.yml` 仅用于其它环境自建。
+
 ## 本地直接运行
 
 ```bash
